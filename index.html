@@ -82,6 +82,7 @@ dialog h3{margin:0 0 8px;color:var(--blue)}
   <div><div class="t">MGH Mesure</div><div class="s">Industrial Gears · relevé photo</div></div>
   <div class="sp"></div>
   <span id="dossierName" class="small"></span>
+  <button id="bHelp" aria-label="Guide" style="border:1px solid var(--blue);background:#fff;color:var(--blue);font-weight:700;width:32px;height:30px">?</button>
   <select id="lang" style="border:1px solid var(--line);padding:4px;background:#fff;font-weight:600;color:var(--blue)"><option value="fr">FR</option><option value="nl">NL</option><option value="en">EN</option></select>
 </header>
 <main>
@@ -104,6 +105,7 @@ dialog h3{margin:0 0 8px;color:var(--blue)}
       <input type="file" id="fCam" accept="image/*" capture="environment" hidden>
       <input type="file" id="fImp" accept="image/*" hidden>
     </div>
+    <div class="tools" id="views" style="display:none;padding:6px 8px"></div>
     <div class="tools" id="tools">
       <button data-t="nav" class="on">Déplacer</button>
       <button id="bAuto" style="border-color:var(--blue);color:var(--blue)">Auto</button>
@@ -116,7 +118,7 @@ dialog h3{margin:0 0 8px;color:var(--blue)}
       <button data-t="scale">Échelle manuelle</button>
       <button id="bDone" style="display:none;background:var(--ok);color:#fff;border-color:var(--ok)">Terminer</button>
       <button id="bUndo">Annuler pt</button>
-      <button id="bNew">Nouvelle photo</button>
+      <button id="bNew">Nouvel objet</button>
     </div>
     <div id="list"></div>
   </section>
@@ -136,7 +138,7 @@ dialog h3{margin:0 0 8px;color:var(--blue)}
 
   <!-- 3D -->
   <section class="view" id="v-3d">
-    <div style="padding:8px"><div class="seg" id="seg3d"><button data-k="rev" class="on">Révolution</button><button data-k="ext">Extrusion</button><button data-k="gear">Engrenage</button></div></div>
+    <div style="padding:8px"><div class="seg" id="seg3d"><button data-k="rev" class="on">Révolution</button><button data-k="ext">Extrusion</button><button data-k="gear">Engrenage</button><button data-k="hull">Multi-vues</button></div></div>
     <div id="plan3dwrap"><div id="three"></div><div id="msg3d" class="small" style="position:absolute;left:12px;top:8px;right:12px"></div></div>
     <div class="scroll" id="params3d" style="flex:0 0 auto;max-height:34%;border-top:1px solid var(--line)"></div>
     <div class="bar">
@@ -155,6 +157,8 @@ dialog h3{margin:0 0 8px;color:var(--blue)}
       <label class="f">Site / équipement<input id="iSite"></label>
       <label class="f">Référence pièce<input id="iRef"></label>
       <div class="row" style="margin-top:10px"><button class="btn" id="bSave">Enregistrer le dossier</button></div>
+      <div class="lbl">Aide</div>
+      <div class="row"><button class="btn small" id="bHelp2">Guide d'utilisation</button></div>
       <div class="lbl">Mires à imprimer</div>
       <div class="row"><button class="btn sec small" id="bMire2">Mire latte (PDF)</button><button class="btn sec small" id="bMireA42">Mire A4 (PDF)</button></div>
       <div class="lbl">Correction d'impression</div>
@@ -197,6 +201,12 @@ dialog h3{margin:0 0 8px;color:var(--blue)}
 
 <dialog id="dlg"><h3 id="dlgT"></h3><div id="dlgB"></div><div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec small" id="dlgC">Annuler</button><button class="btn small" id="dlgOk">Valider</button></div></dialog>
 <div class="toast" id="toast"></div>
+<div id="guide" style="display:none;position:fixed;inset:0;background:#fff;z-index:8;flex-direction:column;padding-top:env(safe-area-inset-top)">
+  <header><div><div class="t" id="gTitle"></div><div class="s">MGH Mesure</div></div><div class="sp"></div><button id="gClose" class="btn small" aria-label="Fermer">✕</button></header>
+  <div id="gToc" style="display:flex;gap:6px;overflow-x:auto;padding:8px 12px;border-bottom:1px solid var(--line)"></div>
+  <div id="gBody" class="scroll" style="line-height:1.5"></div>
+</div>
+<style>#gToc a{flex:0 0 auto;border:1px solid var(--line);padding:5px 9px;font-size:13px;color:var(--blue);text-decoration:none;font-weight:600}#gBody h3{color:var(--blue);margin:18px 0 6px;font-size:17px}#gBody h3 span{color:var(--label);font-family:'Barlow Condensed',Arial,sans-serif;margin-right:6px}#gBody ul,#gBody ol{padding-left:20px;margin:6px 0}#gBody li{margin:3px 0}#gBody table{margin:6px 0}#gBody p{margin:6px 0}</style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
 <script type="module" src="app.js"></script>
 </body>

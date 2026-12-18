@@ -1,10 +1,11 @@
 // MGH Mesure · relevé dimensionnel par photo, mire ArUco, plans 2D et modèle 3D
-import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+let THREE = null, OrbitControls = null; // chargés à la demande (onglet 3D)
+async function load3D() { if (THREE) return true; try { THREE = await import('three'); ({ OrbitControls } = await import('three/addons/controls/OrbitControls.js')); return true; } catch (e) { console.error(e); return false; } }
 import { I18N } from './i18n.js';
 import { segment, classify } from './auto.js';
+import { GUIDE } from './guide.js';
 
-const VERSION = '1.1.0';
+const VERSION = '1.3.0';
 const G = window.G, AR = window.AR;
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 
@@ -40,9 +41,20 @@ const S = {
   img: null, W: 0, H: 0, Hm: null, Hi: null, manual: false, quality: null, markers: [],
   meas: [], tool: 'nav', cur: [], view: { s: 1, tx: 0, ty: 0 }, seq: 0,
   dossier: { id: null, client: '', site: '', ref: '' },
-  model: { kind: 'rev', src: {}, rev: { sections: [], bore: 0 }, ext: { t: 10, holes: true }, gear: { z: 20, m: 2, b: 20, bore: 0, alpha: 20 } },
-  orthoDirty: true, ortho: null
+  model: { kind: 'rev', src: {}, rev: { sections: [], bore: 0 }, ext: { t: 10, holes: true }, gear: { z: 20, m: 2, b: 20, bore: 0, alpha: 20 }, hull: { res: 110 } },
+  orthoDirty: true, ortho: null, views: [], vi: -1, role: 'dessus', rot: 0, flip: false, sil: null, nextMode: 'new'
 };
+// Champs propres à chaque vue (photo) d'un même objet
+const VKEYS = ['img', 'W', 'H', 'imgData', 'Hm', 'Hi', 'manual', 'quality', 'markers', 'mire', 'pose', 'fExif', 'meas', 'orthoDirty', 'ortho', 'lastAuto', 'sil', 'view', 'role', 'rot', 'flip'];
+const ROLES = { dessus: 'Dessus', face: 'Face', cote: 'Côté', libre: 'Libre' };
+function stashView() { const v = S.views[S.vi]; if (v) VKEYS.forEach(k => v[k] = S[k]); }
+function inView(v, fn) { // exécute fn dans le contexte d'une autre vue, puis restaure
+  if (v === S.views[S.vi]) { const r = fn(); stashView(); return r; }
+  stashView(); const save = {}; VKEYS.forEach(k => { save[k] = S[k]; S[k] = v[k]; });
+  try { return fn(); } finally { VKEYS.forEach(k => { v[k] = S[k]; S[k] = save[k]; }); }
+}
+function allMeas() { stashView(); return S.views.flatMap((v, i) => (v.meas || []).map(m => ({ m, v, i }))); }
+function findMeas(id) { return allMeas().find(x => x.m.id == id); }
 const kCorr = () => { const v = parseFloat($('#iCtrl').value); return v > 50 ? v / CTRL : 1; };
 const toMM0 = p => { const q = G.apply(S.Hm, p); const k = S.manual ? 1 : kCorr(); return [q[0] * k, q[1] * k]; };
 // Pose caméra (K[r1 r2 t]) à partir de l'homographie plan mire -> image et d'une focale en px
@@ -104,13 +116,13 @@ $$('#nav button').forEach(b => b.onclick = () => {
   if (b.dataset.v === 'v-plan') renderPlan();
   if (b.dataset.v === 'v-3d') { build3D(); }
 });
-$('#lang').onchange = e => { LANG = e.target.value; localStorage.setItem('mgh-lang', LANG); applyLang(); refreshAll(); };
+$('#lang').onchange = e => { LANG = e.target.value; localStorage.setItem('mgh-lang', LANG); applyLang(); refreshAll(); if ($('#guide').style.display === 'flex') openGuide(); };
 $('#ver').textContent = 'MGH Mesure v' + VERSION;
 
 /* ---------- Chargement photo ---------- */
 $('#bCam').onclick = () => $('#fCam').click();
 $('#bImp').onclick = () => $('#fImp').click();
-$('#bNew').onclick = () => $('#fCam').click();
+$('#bNew').onclick = () => { S.nextMode = 'new'; $('#fCam').click(); };
 [['#bMire', 'latte'], ['#bMireA4', 'a4'], ['#bMire2', 'latte'], ['#bMireA42', 'a4']].forEach(([id, k]) => $(id).onclick = () => { const a = document.createElement('a'); a.href = MIRES[k].pdf; a.download = MIRES[k].pdf; a.click(); });
 ['#fCam', '#fImp'].forEach(s => $(s).onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) loadFile(f); });
 
@@ -139,13 +151,18 @@ function exifFocal35(buf) {
 async function loadFile(f, keep) {
   toast(t('Analyse de la photo…'), 4000);
   const f35 = exifFocal35(await f.slice(0, 262144).arrayBuffer());
-  S.img = await fileToCanvas(f); S.W = S.img.width; S.H = S.img.height; S.imgData = null;
-  S.fExif = f35 ? f35 / 43.27 * Math.hypot(S.W, S.H) : null;
-  if (!keep) { S.meas = []; S.cur = []; S.seq = 0; S.model.src = {}; }
+  const mode = S.views.length ? S.nextMode : 'new'; S.nextMode = 'new';
+  const canvas = await fileToCanvas(f);
+  if (mode === 'new') { S.views = []; S.vi = -1; S.seq = 0; S.model.src = {}; S.dossier.id = null; S.dossier.ref = ''; $('#iRef').value = ''; $('#dossierName').textContent = S.dossier.client || ''; }
+  else stashView();
+  const role = mode === 'new' ? 'dessus' : (S.pendingRole || 'libre');
+  S.views.push({}); S.vi = S.views.length - 1;
+  Object.assign(S, { img: canvas, W: canvas.width, H: canvas.height, imgData: null, meas: [], cur: [], sil: null, lastAuto: null, ortho: null, role, rot: 0, flip: false, pose: null, markers: [], quality: null, Hm: null, Hi: null, manual: false });
+  S.fExif = f35 ? f35 / 43.27 * Math.hypot(S.W, S.H) : null; stashView(); renderViews();
   S.orthoDirty = true;
   $('#empty').style.display = 'none';
   fitView();
-  setTimeout(() => { detect(); draw(); renderList(); if (!keep && autoOn() && S.Hm && !S.manual) setTimeout(() => autoAnalyse(), 50); }, 30);
+  setTimeout(() => { detect(); stashView(); draw(); renderList(); renderViews(); if (!keep && autoOn() && S.Hm && !S.manual) setTimeout(() => autoAnalyse(), 50); }, 30);
 }
 
 /* ---------- Détection ArUco et homographie ---------- */
@@ -414,13 +431,114 @@ function loupe(q) {
 }
 
 
+
+/* ---------- Vues multiples d'un même objet ---------- */
+function renderViews() {
+  const box = $('#views'); if (!box) return;
+  box.style.display = S.views.length ? 'flex' : 'none';
+  box.innerHTML = S.views.map((v, i) => `<button data-vw="${i}" class="${i === S.vi ? 'on' : ''}">${i + 1} · ${t(ROLES[v.role] || 'Libre')}${v.sil ? ' ◆' : ''}</button>`).join('') + `<button id="bAddView" style="border-style:dashed">+ ${t('Vue')}</button>`;
+  box.querySelectorAll('[data-vw]').forEach(b => b.onclick = () => { const i = +b.dataset.vw; if (i === S.vi) editView(); else useView(i); });
+  $('#bAddView').onclick = addView;
+}
+function useView(i) {
+  stashView(); S.vi = i; const v = S.views[i]; VKEYS.forEach(k => S[k] = v[k]); S.cur = [];
+  if (!S.view || !S.view.s) fitView(); else resize();
+  updateChip(); renderList(); renderViews(); draw();
+}
+const roleSelect = (cur) => `<select id="vRole">${Object.keys(ROLES).map(r => `<option value="${r}" ${r === cur ? 'selected' : ''}>${t(ROLES[r])}</option>`).join('')}</select>`;
+function addView() {
+  const used = new Set(S.views.map(v => v.role)), next = ['dessus', 'face', 'cote'].find(r => !used.has(r)) || 'libre';
+  dialog(t('Ajouter une vue'), `<label class="f">${t('Type de vue')}${roleSelect(next)}</label>
+    <label class="f">${t('Source')}<select id="vSrc"><option value="cam">${t('Prendre une photo')}</option><option value="imp">${t('Importer')}</option></select></label>
+    <div class="small" style="margin-top:8px">${t('Dessus : pièce posée normalement. Face : pièce basculée sur sa face arrière. Côté : pièce posée sur son extrémité. Garder l\'axe principal de la pièce parallèle à la latte ou au bord long de la feuille. Voir le guide, section 10.')}</div>`, d => {
+    S.pendingRole = d.querySelector('#vRole').value; S.nextMode = 'view';
+    (d.querySelector('#vSrc').value === 'cam' ? $('#fCam') : $('#fImp')).click();
+  });
+}
+function editView() {
+  dialog(t('Vue') + ' ' + (S.vi + 1), `<label class="f">${t('Type de vue')}${roleSelect(S.role)}</label>
+    <label class="f">${t('Rotation pour la reconstruction 3D')}<select id="vRot">${[0, 90, 180, 270].map(a => `<option value="${a}" ${a === S.rot ? 'selected' : ''}>${a}°</option>`).join('')}</select></label>
+    <label class="small" style="display:block;margin-top:8px"><input type="checkbox" id="vFlip" ${S.flip ? 'checked' : ''}> ${t('Miroir')}</label>
+    <div class="row" style="margin-top:10px"><button class="btn sec small" id="vSil">${t('Recalculer la silhouette')}</button>${S.views.length > 1 ? `<button class="btn sec small" id="vDel" style="color:var(--ko);border-color:var(--ko)">${t('Supprimer la vue')}</button>` : ''}</div>`, d => {
+    S.role = d.querySelector('#vRole').value; S.rot = +d.querySelector('#vRot').value; S.flip = d.querySelector('#vFlip').checked; stashView(); renderViews();
+  });
+  $('#vSil').onclick = () => { const ok = segView(); stashView(); renderViews(); draw(); toast(ok ? t('Silhouette mise à jour.') : t('Aucune pièce détectée : contraste insuffisant ou pièce trop petite.'), 3000); };
+  const del = $('#vDel'); if (del) del.onclick = () => { if (!confirm(t('Supprimer cette vue et ses mesures ?'))) return; $('#dlg').close(); const i = S.vi; S.views.splice(i, 1); S.vi = -1; useView(Math.max(0, i - 1)); };
+}
+
+/* ---------- Reconstruction 3D multi-vues (silhouettes croisées) ---------- */
+// Repère objet : X = axe principal (parallèle à la mire), Y = profondeur, Z = hauteur.
+// Dessus -> (X, Y), Face -> (X, Z), Côté -> (Y, Z). Profondeur de chaque vue : Dessus Z, Face Y, Côté X.
+const AXES = { dessus: ['X', 'Y'], face: ['X', 'Z'], cote: ['Y', 'Z'] };
+const DEPTH = { dessus: 'Z', face: 'Y', cote: 'X' };
+function hullViews() {
+  stashView(); const out = {};
+  S.views.forEach(v => { if (AXES[v.role] && !out[v.role] && v.Hm && !v.manual) out[v.role] = v; });
+  for (const r in out) if (!out[r].sil) inView(out[r], () => segView());
+  for (const r in out) if (!out[r].sil) delete out[r];
+  return out;
+}
+const xfP = (v, p) => { let [u, w] = p; if (v.flip) u = -u; for (let a = 0; a < v.rot; a += 90) [u, w] = [w, -u]; return [u, w]; };
+// Silhouettes ramenées au plan de mi-épaisseur de chaque vue (correction de perspective au premier ordre), puis croisées
+function hullData() {
+  const V = hullViews(), roles = Object.keys(V); if (roles.length < 2) return null;
+  const h = { dessus: 0, face: 0, cote: 0 }, ext = { X: 0, Y: 0, Z: 0 }; let polys = {};
+  for (let it = 0; it < 4; it++) {
+    polys = {};
+    for (const r of roles) {
+      const v = V[r], P = inView(v, () => [v.sil.outer, ...v.sil.holes].map(R => R.map(p => xfP(v, toMM(p, h[r])))));
+      const xs = P[0].map(p => p[0]), ys = P[0].map(p => p[1]), x0 = Math.min(...xs), y0 = Math.min(...ys), norm = P.map(R => R.map(p => [p[0] - x0, p[1] - y0]));
+      polys[r] = { outer: norm[0], holes: norm.slice(1), w: Math.max(...xs) - x0, h: Math.max(...ys) - y0, x0, y0 };
+    }
+    const acc = { X: [], Y: [], Z: [] }; for (const r of roles) { acc[AXES[r][0]].push(polys[r].w); acc[AXES[r][1]].push(polys[r].h); }
+    for (const a in acc) ext[a] = acc[a].length ? acc[a].reduce((x, y) => x + y) / acc[a].length : ext[a];
+    for (const r of roles) h[r] = ext[DEPTH[r]] / 2;
+  }
+  const spread = {}; for (const a of ['X', 'Y', 'Z']) { const vv = roles.flatMap(r => AXES[r].map((ax, j) => ax === a ? (j ? polys[r].h : polys[r].w) : null)).filter(x => x != null); spread[a] = vv.length > 1 ? Math.max(...vv) - Math.min(...vv) : 0; }
+  return { polys, ext, roles, spread };
+}
+function rasterPoly(poly, nu, nv, c) {
+  const cv = document.createElement('canvas'); cv.width = nu; cv.height = nv; const x = cv.getContext('2d');
+  x.setTransform(1 / c, 0, 0, 1 / c, 1, 1); x.beginPath();
+  const path = P => P.forEach((p, i) => i ? x.lineTo(p[0], p[1]) : x.moveTo(p[0], p[1]));
+  path(poly.outer); x.closePath(); poly.holes.forEach(H => { path(H); x.closePath(); }); x.fillStyle = '#000'; x.fill('evenodd');
+  const d = x.getImageData(0, 0, nu, nv).data, m = new Uint8Array(nu * nv); for (let i = 0; i < m.length; i++) m[i] = d[i * 4 + 3] > 127 ? 1 : 0; return m;
+}
+async function hullGeometry(res) {
+  const D = hullData(); if (!D) return null;
+  const { edgeTable, triTable } = await import('three/addons/objects/MarchingCubes.js');
+  const { X, Y, Z } = D.ext, c = Math.max(X, Y, Z) / res, nx = Math.ceil(X / c) + 3, ny = Math.ceil(Y / c) + 3, nz = Math.ceil(Z / c) + 3;
+  const ax = { X: nx, Y: ny, Z: nz }, masks = {};
+  for (const r of D.roles) masks[r] = rasterPoly(D.polys[r], ax[AXES[r][0]], ax[AXES[r][1]], c);
+  let f = new Float32Array(nx * ny * nz); const id = (i, j, k) => i + nx * (j + ny * k);
+  for (let k = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    let on = 1;
+    if (masks.dessus && !masks.dessus[i + nx * j]) on = 0;
+    else if (masks.face && !masks.face[i + nx * k]) on = 0;
+    else if (masks.cote && !masks.cote[j + ny * k]) on = 0;
+    f[id(i, j, k)] = on;
+  }
+  // lissage léger 3x3x3 pour une surface régulière
+  const g = new Float32Array(f.length);
+  for (let k = 1; k < nz - 1; k++) for (let j = 1; j < ny - 1; j++) for (let i = 1; i < nx - 1; i++) { let sum = 0; for (let dk = -1; dk <= 1; dk++) for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) sum += f[id(i + di, j + dj, k + dk)]; g[id(i, j, k)] = sum / 27; }
+  f = g; const pos = [], CO = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]], ED = [[0, 1], [1, 2], [2, 3], [3, 0], [4, 5], [5, 6], [6, 7], [7, 4], [0, 4], [1, 5], [2, 6], [3, 7]];
+  const val = new Float32Array(8), vl = new Array(12);
+  for (let k = 0; k < nz - 1; k++) for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) {
+    let ci = 0; for (let q = 0; q < 8; q++) { val[q] = f[id(i + CO[q][0], j + CO[q][1], k + CO[q][2])]; if (val[q] > 0.5) ci |= 1 << q; }
+    const e = edgeTable[ci]; if (!e) continue;
+    for (let q = 0; q < 12; q++) if (e & (1 << q)) { const [a, b] = ED[q], t_ = (0.5 - val[a]) / (val[b] - val[a] || 1e-9); vl[q] = [0, 1, 2].map(d => (([i, j, k][d] + CO[a][d] + t_ * (CO[b][d] - CO[a][d])) - 1) * c); }
+    for (let q = ci * 16; triTable[q] !== -1; q += 3) pos.push(...vl[triTable[q]], ...vl[triTable[q + 2]], ...vl[triTable[q + 1]]);
+  }
+  let geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  try { const { mergeVertices } = await import('three/addons/utils/BufferGeometryUtils.js'); geo = mergeVertices(geo, c * 1e-3); } catch { }
+  geo.rotateX(Math.PI / 2); // hauteur de la pièce vers le haut de la vue 3D (Z croît vers le haut des photos Face et Côté)
+  geo.userData.hull = D; return geo;
+}
+
 /* ---------- Analyse automatique ---------- */
 const autoOn = () => { try { return localStorage.getItem('mgh-auto') !== '0'; } catch { return true; } };
-function autoAnalyse() {
-  if (!S.img) return;
-  if (!S.Hm || S.manual) return toast(t('Analyse automatique : la mire doit être détectée sur la photo.'), 3500);
-  toast(t('Analyse de la pièce…'), 3000);
-  setTimeout(() => {
+function segView() { // silhouette de la pièce dans la vue active, en mm (plan de la mire) ; mémorise S.sil en pixels image
+  if (!S.img || !S.Hm || S.manual) return null;
     const M = mireOf(), [zx0, zy0, zx1, zy1] = M.zone, r = Math.min(3, 1300 / Math.max(zx1 - zx0, zy1 - zy0));
     const W = Math.round((zx1 - zx0) * r), H = Math.round((zy1 - zy0) * r);
     if (!S.imgData) S.imgData = S.img.getContext('2d').getImageData(0, 0, S.W, S.H);
@@ -435,9 +553,20 @@ function autoAnalyse() {
       gray[j] = (g(i0) * (1 - fx) + g(i0 + 4) * fx) * (1 - fy) + (g(i1) * (1 - fx) + g(i1 + 4) * fx) * fy; valid[j] = 1;
     }
     const seg = segment(gray, valid, W, H, r);
-    if (!seg) return toast(t('Aucune pièce détectée : contraste insuffisant ou pièce trop petite.'), 4000);
+    if (!seg) { S.sil = null; return null; }
     const k = kCorr(), ph = p => [(zx0 + p[0] / r) * k, (zy0 + p[1] / r) * k];
     seg.outer = seg.outer.map(ph); seg.holes = seg.holes.map(h => h.map(ph));
+    const im = P => P.filter((_, i) => i % 2 === 0).map(q => toImg(q, 0));
+    S.sil = { outer: im(seg.outer), holes: seg.holes.map(im), touches: seg.touches };
+    return seg;
+}
+function autoAnalyse() {
+  if (!S.img) return;
+  if (!S.Hm || S.manual) return toast(t('Analyse automatique : la mire doit être détectée sur la photo.'), 3500);
+  toast(t('Analyse de la pièce…'), 3000);
+  setTimeout(() => {
+    const seg = segView(); stashView(); renderViews();
+    if (!seg) return toast(t('Aucune pièce détectée : contraste insuffisant ou pièce trop petite.'), 4000);
     const res = classify(seg); S.lastAuto = res; proposeAuto(res);
   }, 30);
 }
@@ -593,6 +722,19 @@ function drawingPhoto() {
 // Plan de la pièce à partir du modèle paramétrique
 function drawingPiece() {
   const D = new Drawing(), M = S.model;
+  if (M.kind === 'hull') {
+    const H = hullData(); if (!H) return null;
+    const { X, Y, Z } = H.ext, gap = Math.max(X, Y, Z) * 0.25, h = Math.max(3, Math.max(X, Y, Z) / 40);
+    const place = { face: [0, 0], dessus: [0, Z + gap], cote: [X + gap, 0] };
+    for (const r of H.roles) { const [ox, oy] = place[r], P = H.polys[r], mv = q => [q[0] + ox, q[1] + oy];
+      D.poly(P.outer.map(mv), true, { l: 'CONTOUR', w: 0.45 }); P.holes.forEach(Hh => D.poly(Hh.map(mv), true, { l: 'CONTOUR', w: 0.35 }));
+      D.text([ox, oy - h * 1.2], t(ROLES[r]), h, { l: 'COTES' }); }
+    if (H.polys.face) { D.dim([0, 0], [0, H.polys.face.h], -h * 3, 'Z ' + fmt(Z), h); D.dim([0, 0], [H.polys.face.w, 0], -h * 3.5, 'X ' + fmt(X), h); }
+    if (H.polys.dessus) { const oy = Z + gap; D.dim([0, oy + H.polys.dessus.h], [H.polys.dessus.w, oy + H.polys.dessus.h], h * 3, 'X ' + fmt(X), h); D.dim([0, oy], [0, oy + H.polys.dessus.h], -h * 3, 'Y ' + fmt(Y), h); }
+    if (H.polys.cote) { D.dim([X + gap, H.polys.cote.h], [X + gap + H.polys.cote.w, H.polys.cote.h], h * 3, 'Y ' + fmt(Y), h); }
+    D.text([X + gap, Z + gap + h * 2], t('Silhouettes reconstruites, projection européenne'), h * 0.7);
+    return D;
+  }
   if (M.kind === 'rev') {
     const sec = M.rev.sections; if (sec.length < 2) return null;
     const L = sec[sec.length - 1].x, Dm = Math.max(...sec.map(s => s.D)), h = Math.max(3, Math.max(L, Dm) / 40);
@@ -613,11 +755,11 @@ function drawingPiece() {
     return D;
   }
   if (M.kind === 'ext') {
-    const m = S.meas.find(x => x.id == M.src.ext); if (!m) return null;
-    const c = calc(m), P = c.poly, xs = P.map(p => p[0]), ys = P.map(p => p[1]), X0 = Math.min(...xs), Y0 = Math.min(...ys), X1 = Math.max(...xs), Y1 = Math.max(...ys);
+    const f = findMeas(M.src.ext); if (!f) return null; const m = f.m;
+    const c = inView(f.v, () => calc(m)), P = c.poly, xs = P.map(p => p[0]), ys = P.map(p => p[1]), X0 = Math.min(...xs), Y0 = Math.min(...ys), X1 = Math.max(...xs), Y1 = Math.max(...ys);
     const Q = P.map(p => [p[0] - X0, p[1] - Y0]), w = X1 - X0, hh = Y1 - Y0, h = Math.max(3, Math.max(w, hh) / 40);
     D.poly(Q, true, { l: 'CONTOUR', w: 0.5 });
-    holesFor(m).forEach(o => { const cc = [o.c[0] - X0, o.c[1] - Y0]; D.circle(cc, o.r, { l: 'CONTOUR', w: 0.5 }); D.line([cc[0] - o.r - h, cc[1]], [cc[0] + o.r + h, cc[1]], { l: 'AXES', dash: [6, 2, 1, 2], w: 0.2 }); D.line([cc[0], cc[1] - o.r - h], [cc[0], cc[1] + o.r + h], { l: 'AXES', dash: [6, 2, 1, 2], w: 0.2 }); D.text([cc[0] + o.r * 0.8, cc[1] - o.r * 0.8], 'Ø' + fmt(2 * o.r), h); });
+    inView(f.v, () => holesFor(m)).forEach(o => { const cc = [o.c[0] - X0, o.c[1] - Y0]; D.circle(cc, o.r, { l: 'CONTOUR', w: 0.5 }); D.line([cc[0] - o.r - h, cc[1]], [cc[0] + o.r + h, cc[1]], { l: 'AXES', dash: [6, 2, 1, 2], w: 0.2 }); D.line([cc[0], cc[1] - o.r - h], [cc[0], cc[1] + o.r + h], { l: 'AXES', dash: [6, 2, 1, 2], w: 0.2 }); D.text([cc[0] + o.r * 0.8, cc[1] - o.r * 0.8], 'Ø' + fmt(2 * o.r), h); });
     D.dim([0, hh], [w, hh], h * 3, fmt(w), h); D.dim([w, 0], [w, hh], h * 3, fmt(hh), h);
     for (let i = 0; i < Q.length; i++) { const a = Q[i], b = Q[(i + 1) % Q.length]; if (G.dist(a, b) > Math.max(w, hh) * 0.15) { const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; D.text([mid[0], mid[1]], fmt(G.dist(a, b)), h * 0.7, { anchor: 'middle', l: 'COTES' }); } }
     const sx = w + h * 9, T = M.ext.t; D.poly([[sx, 0], [sx + T, 0], [sx + T, hh], [sx, hh]], true, { l: 'CONTOUR', w: 0.5 }); D.dim([sx, 0], [sx + T, 0], -h * 2, fmt(T), h);
@@ -650,7 +792,7 @@ function renderPlan() {
     if (!S.Hm) { box.innerHTML = `<div class="scroll small">${t('Échelle inconnue : définissez d\'abord une échelle manuelle.')}</div>`; return; }
     D = drawingPhoto(); title = t('Relevé dimensionnel sur photo'); if ($('#cbOrtho').checked) bg = buildOrtho();
   } else {
-    D = drawingPiece(); title = t('Plan de la pièce') + ' · ' + t({ rev: 'Révolution', ext: 'Extrusion', gear: 'Engrenage' }[S.model.kind]);
+    D = drawingPiece(); title = t('Plan de la pièce') + ' · ' + t({ rev: 'Révolution', ext: 'Extrusion', gear: 'Engrenage', hull: 'Multi-vues' }[S.model.kind]);
     if (!D) { box.innerHTML = `<div class="scroll small">${t('Modèle incomplet : renseignez les paramètres dans l\'onglet 3D.')}</div>`; lastPlan = null; return; }
   }
   const svg = toSVG(D, bg, title); lastPlan = { svg, dxf: () => toDXF(D), title };
@@ -720,7 +862,7 @@ function init3D() {
 $$('#seg3d button').forEach(b => b.onclick = () => { S.model.kind = b.dataset.k; $$('#seg3d button').forEach(x => x.classList.toggle('on', x === b)); build3D(); });
 
 function params3D() {
-  const M = S.model, k = M.kind, opts = type => S.meas.filter(m => m.type === type).map(m => `<option value="${m.id}" ${M.src[k] == m.id ? 'selected' : ''}>${mName(m)}</option>`).join('');
+  const M = S.model, k = M.kind, opts = type => allMeas().filter(x => x.m.type === type).map(({ m, i }) => `<option value="${m.id}" ${M.src[k] == m.id ? 'selected' : ''}>${S.views.length > 1 ? 'V' + (i + 1) + ' · ' : ''}${mName(m)}</option>`).join('');
   let h = '';
   if (k === 'rev') {
     h += `<label class="f">${t('Source : mesure « Profil arbre »')}<select id="pSrc"><option value="">${t('Saisie manuelle')}</option>${opts('profil')}</select></label>`;
@@ -739,12 +881,22 @@ function params3D() {
     h += `<div class="row">` + [['pZ', 'z', g.z, 1], ['pM', 'm (mm)', g.m, 0.125], ['pB', 'b (mm)', g.b, 0.5], ['pBo', t('Alésage Ø (mm)'), g.bore, 0.5], ['pA', 'α (°)', g.alpha, 0.5]].map(([id, l, v, st]) => `<label class="f" style="flex:1;min-width:90px">${l}<input id="${id}" type="number" step="${st}" value="${v}"></label>`).join('') + `</div>`;
     h += `<div class="small" style="margin-top:6px">d = ${fmt(g.m * g.z)} · da = ${fmt(g.m * (g.z + 2))} · df = ${fmt(g.m * (g.z - 2.5))} mm</div>`;
   }
+  if (k === 'hull') {
+    if (!M.hull) M.hull = { res: 110 };
+    const D = hullData();
+    h += `<div class="small">${t('Croise les silhouettes des vues Dessus, Face et Côté (2 vues minimum). Ajoutez des vues dans l\'onglet Mesure avec « + Vue ».')}</div>`;
+    h += `<table style="margin-top:6px"><tr><th>${t('Vue')}</th><th>${t('Type de vue')}</th><th>${t('Silhouette')}</th></tr>` + S.views.map((v, i) => `<tr><td>${i + 1}</td><td>${t(ROLES[v.role])}${v.rot ? ' · ' + v.rot + '°' : ''}${v.flip ? ' · ' + t('Miroir') : ''}</td><td>${v.sil ? '◆' : '-'}</td></tr>`).join('') + `</table>`;
+    if (D) { h += `<div class="small" style="margin-top:6px">${t('Encombrement')} : X ${fmt(D.ext.X)} · Y ${fmt(D.ext.Y)} · Z ${fmt(D.ext.Z)} mm · ${t('indicatif ±5 %')}</div><div class="small">${t('Prendre les vues à 80 à 100 cm avec zoom x2. Pour des cotes précises, utiliser les outils de mesure sur chaque vue.')}</div>`;
+      const bad = Object.entries(D.spread).filter(([a, v]) => v > Math.max(6, 0.22 * D.ext[a])); if (bad.length) h += `<div class="warn">${t('Écart entre vues sur {a} : {v} mm. Vérifier le type, la rotation ou le miroir des vues.', { a: bad.map(b => b[0]).join(', '), v: bad.map(b => fmt(b[1])).join(' / ') })}</div>`; }
+    h += `<label class="f">${t('Résolution')}<select id="pRes"><option value="80" ${M.hull.res == 80 ? 'selected' : ''}>${t('Rapide')}</option><option value="110" ${M.hull.res == 110 ? 'selected' : ''}>${t('Normale')}</option><option value="160" ${M.hull.res == 160 ? 'selected' : ''}>${t('Fine')}</option></select></label>`;
+  }
   const P = $('#params3d'); P.innerHTML = h;
+  const pr = $('#pRes'); if (pr) pr.onchange = () => { M.hull.res = +pr.value; build3D(); };
   const re = () => { build3D(true); };
   const src = $('#pSrc'); if (src) src.onchange = () => {
-    M.src[k] = src.value || null; const m = S.meas.find(x => x.id == src.value);
-    if (m && k === 'rev') M.rev.sections = calc(m).sections.map(s => ({ x: +s.x.toFixed(1), D: +s.D.toFixed(1) }));
-    if (m && k === 'gear') { const c = calc(m); Object.assign(M.gear, { z: c.z, m: c.mStd, b: m.extra.b || M.gear.b }); }
+    M.src[k] = src.value || null; const f = findMeas(src.value), m = f && f.m;
+    if (m && k === 'rev') M.rev.sections = inView(f.v, () => calc(m)).sections.map(s => ({ x: +s.x.toFixed(1), D: +s.D.toFixed(1) }));
+    if (m && k === 'gear') { const c = inView(f.v, () => calc(m)); Object.assign(M.gear, { z: c.z, m: c.mStd, b: m.extra.b || M.gear.b }); }
     build3D();
   };
   P.querySelectorAll('[data-s]').forEach(i => i.onchange = () => { M.rev.sections[i.dataset.s][i.dataset.f] = parseFloat(i.value) || 0; M.rev.sections.sort((a, b) => a.x - b.x); re(); });
@@ -754,8 +906,9 @@ function params3D() {
   num('pBore', v => M.rev.bore = v); num('pT', v => M.ext.t = v); num('pZ', v => M.gear.z = Math.round(v)); num('pM', v => M.gear.m = v); num('pB', v => M.gear.b = v); num('pBo', v => M.gear.bore = v); num('pA', v => M.gear.alpha = v);
   const ho = $('#pHoles'); if (ho) ho.onchange = () => { M.ext.holes = ho.checked; build3D(); };
 }
-function geometry3D() {
+async function geometry3D() {
   const M = S.model;
+  if (M.kind === 'hull') return hullGeometry((M.hull && M.hull.res) || 110);
   if (M.kind === 'rev') {
     const sec = M.rev.sections; if (sec.length < 2) return null; const rb = Math.max(0, M.rev.bore / 2);
     const pts = [new THREE.Vector2(rb, sec[0].x)]; sec.forEach(s => pts.push(new THREE.Vector2(Math.max(s.D / 2, rb + 0.01), s.x)));
@@ -764,9 +917,9 @@ function geometry3D() {
     const g = new THREE.LatheGeometry(pts.reverse(), 128); g.rotateZ(-Math.PI / 2); return g;
   }
   if (M.kind === 'ext') {
-    const m = S.meas.find(x => x.id == M.src.ext); if (!m) return null;
-    const P = calc(m).poly, sh = new THREE.Shape(P.map(p => new THREE.Vector2(p[0], -p[1])));
-    holesFor(m).forEach(o => { const p = new THREE.Path(); p.absarc(o.c[0], -o.c[1], o.r, 0, Math.PI * 2, true); sh.holes.push(p); });
+    const f = findMeas(M.src.ext); if (!f) return null; const m = f.m;
+    const P = inView(f.v, () => calc(m)).poly, sh = new THREE.Shape(P.map(p => new THREE.Vector2(p[0], -p[1])));
+    inView(f.v, () => holesFor(m)).forEach(o => { const p = new THREE.Path(); p.absarc(o.c[0], -o.c[1], o.r, 0, Math.PI * 2, true); sh.holes.push(p); });
     return new THREE.ExtrudeGeometry(sh, { depth: Math.max(0.1, M.ext.t), bevelEnabled: false, curveSegments: 48 });
   }
   if (M.kind === 'gear') {
@@ -776,15 +929,16 @@ function geometry3D() {
     return new THREE.ExtrudeGeometry(sh, { depth: g.b, bevelEnabled: false, curveSegments: 64 });
   }
 }
-function build3D(keepParams) {
+async function build3D(keepParams) {
+  if (!THREE && !(await load3D())) { params3D(); $('#msg3d').textContent = t('Module 3D indisponible : connexion requise au premier usage.'); return; }
   if (!r3) init3D(); if (!keepParams) params3D(); else { const s = $('#params3d').scrollTop; params3D(); $('#params3d').scrollTop = s; }
   r3.resize();
   const G3 = r3.group; while (G3.children.length) { const c = G3.children.pop(); c.geometry && c.geometry.dispose(); }
-  const geo = geometry3D(); $('#msg3d').textContent = geo ? '' : t('Modèle incomplet : renseignez les paramètres ci-dessous.');
+  const geo = await geometry3D(); $('#msg3d').textContent = geo ? '' : t(S.model.kind === 'hull' ? 'Il faut au moins 2 vues (Dessus, Face, Côté) avec mire et silhouette détectées.' : 'Modèle incomplet : renseignez les paramètres ci-dessous.');
   r3.mesh = null; if (!geo) return;
   geo.computeBoundingBox(); const c = new THREE.Vector3(); geo.boundingBox.getCenter(c); geo.translate(-c.x, -c.y, -c.z); geo.computeVertexNormals();
   const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0xb9bcc2, metalness: 0.55, roughness: 0.42, side: THREE.DoubleSide }));
-  G3.add(mesh); G3.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo, 28), new THREE.LineBasicMaterial({ color: 0x24346C })));
+  G3.add(mesh); if (S.model.kind !== 'hull') G3.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo, 28), new THREE.LineBasicMaterial({ color: 0x24346C })));
   const sz = new THREE.Vector3(); geo.boundingBox.getSize(sz); const R = sz.length() / 2 || 50;
   if (!r3.fitted || r3.fitted !== S.model.kind + R.toFixed(0)) { r3.cam.position.set(R * 2.1, R * 1.6, R * 2.9); r3.ctl.target.set(0, 0, 0); r3.cam.near = R / 100; r3.cam.far = R * 100; r3.cam.updateProjectionMatrix(); r3.fitted = S.model.kind + R.toFixed(0); }
   r3.mesh = mesh; r3.R = R; r3.size = sz;
@@ -821,7 +975,7 @@ $('#bIso').onclick = () => {
   x.drawImage(renderer.domElement, 0, 0, W, H - 200);
   renderer.setPixelRatio(pr); renderer.setSize(old.x, old.y); r3.resize();
   x.fillStyle = '#24346C'; x.fillRect(0, H - 200, W, 6);
-  x.font = '700 40px Barlow, Arial'; x.fillText(t('Vue isométrique') + ' · ' + t({ rev: 'Révolution', ext: 'Extrusion', gear: 'Engrenage' }[S.model.kind]), 40, H - 135);
+  x.font = '700 40px Barlow, Arial'; x.fillText(t('Vue isométrique') + ' · ' + t({ rev: 'Révolution', ext: 'Extrusion', gear: 'Engrenage', hull: 'Multi-vues' }[S.model.kind]), 40, H - 135);
   x.font = '400 28px Barlow, Arial'; x.fillStyle = '#4A4C52';
   const sz = r3.size; x.fillText(t('Encombrement') + ` : ${fmt(sz.x)} × ${fmt(sz.y)} × ${fmt(sz.z)} mm`, 40, H - 88);
   x.fillText([S.dossier.client, S.dossier.site, S.dossier.ref].filter(Boolean).join(' · ') || '', 40, H - 45);
@@ -837,26 +991,31 @@ const tx = async (mode, fn) => { const d = await db; return new Promise((res, re
 $('#iCtrl').onchange = () => { S.orthoDirty = true; computePose(); renderList(); draw(); };
 $('#bSave').onclick = async () => {
   if (!S.img) return toast(t('Aucune photo : prenez une photo dans l\'onglet Mesure.'));
-  const blob = await new Promise(r => S.img.toBlob(r, 'image/jpeg', 0.9));
-  S.dossier.id = S.dossier.id || Date.now();
-  const rec = { id: S.dossier.id, date: new Date().toISOString(), ...S.dossier, ctrl: $('#iCtrl').value, fExif: S.fExif, mire: S.mire, img: blob, Hm: S.Hm, manual: S.manual, markers: S.markers, quality: S.quality, meas: S.meas, seq: S.seq, model: S.model };
+  stashView(); S.dossier.id = S.dossier.id || Date.now();
+  const views = await Promise.all(S.views.map(async v => ({ img: await new Promise(r => v.img.toBlob(r, 'image/jpeg', 0.9)), role: v.role, rot: v.rot, flip: v.flip, Hm: v.Hm, manual: v.manual, markers: v.markers, quality: v.quality, mire: v.mire, fExif: v.fExif, meas: v.meas, sil: v.sil })));
+  const rec = { id: S.dossier.id, date: new Date().toISOString(), ...S.dossier, format: 2, ctrl: $('#iCtrl').value, views, vi: S.vi, seq: S.seq, model: S.model, meas: [].concat(...views.map(v => v.meas || [])) };
   await tx('readwrite', st => st.put(rec)); toast(t('Dossier enregistré.')); listDossiers();
 };
 async function listDossiers() {
   const all = (await tx('readonly', st => st.getAll())) || [];
   const L = $('#dosList'); if (!all.length) { L.textContent = t('Aucun dossier.'); return; }
-  L.innerHTML = '<table><tr><th>' + t('Date') + '</th><th>' + t('Dossier') + '</th><th></th></tr>' + all.sort((a, b) => b.id - a.id).map(r => `<tr><td>${new Date(r.date).toLocaleDateString(LANG === 'en' ? 'en-GB' : 'fr-BE')}</td><td>${esc([r.client, r.site, r.ref].filter(Boolean).join(' · ') || '-')}<br><span class="small">${r.meas.length} ${t('mesures')}</span></td><td style="white-space:nowrap"><button class="btn small" data-open="${r.id}">${t('Ouvrir')}</button> <button class="btn sec small" data-del="${r.id}">✕</button></td></tr>`).join('') + '</table>';
+  L.innerHTML = '<table><tr><th>' + t('Date') + '</th><th>' + t('Dossier') + '</th><th></th></tr>' + all.sort((a, b) => b.id - a.id).map(r => `<tr><td>${new Date(r.date).toLocaleDateString(LANG === 'en' ? 'en-GB' : 'fr-BE')}</td><td>${esc([r.client, r.site, r.ref].filter(Boolean).join(' · ') || '-')}<br><span class="small">${(r.views || [0]).length} ${t('vue(s)')} · ${(r.meas || []).length} ${t('mesures')}</span></td><td style="white-space:nowrap"><button class="btn small" data-open="${r.id}">${t('Ouvrir')}</button> <button class="btn sec small" data-del="${r.id}">✕</button></td></tr>`).join('') + '</table>';
   L.querySelectorAll('[data-open]').forEach(b => b.onclick = () => openDossier(all.find(r => r.id == b.dataset.open)));
   L.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { if (confirm(t('Supprimer ce dossier ?'))) { await tx('readwrite', st => st.delete(+b.dataset.del)); listDossiers(); } });
 }
 async function openDossier(r) {
-  S.img = await fileToCanvas(r.img); S.W = S.img.width; S.H = S.img.height; S.imgData = null;
-  Object.assign(S, { Hm: r.Hm, Hi: r.Hm ? G.inv3(r.Hm) : null, manual: r.manual, markers: r.markers || [], quality: r.quality, meas: r.meas, seq: r.seq, model: r.model, cur: [], orthoDirty: true });
-  S.dossier = { id: r.id, client: r.client, site: r.site, ref: r.ref }; S.fExif = r.fExif || null; S.mire = r.mire || 'a4';
-  $('#iClient').value = r.client || ''; $('#iSite').value = r.site || ''; $('#iRef').value = r.ref || ''; $('#iCtrl').value = r.ctrl || 150;
+  $('#iCtrl').value = r.ctrl || 150;
+  const src = r.views || [{ img: r.img, role: 'dessus', rot: 0, flip: false, Hm: r.Hm, manual: r.manual, markers: r.markers, quality: r.quality, mire: r.mire, fExif: r.fExif, meas: r.meas, sil: null }];
+  S.views = []; S.vi = -1;
+  for (const d of src) { const img = await fileToCanvas(d.img); S.views.push(Object.assign({}, d, { img, W: img.width, H: img.height, imgData: null, Hi: d.Hm ? G.inv3(d.Hm) : null, mire: d.mire || 'a4', markers: d.markers || [], meas: d.meas || [], orthoDirty: true, ortho: null, view: null, pose: null, rot: d.rot || 0, flip: !!d.flip })); }
+  S.views.forEach(v => inView(v, () => computePose()));
+  Object.assign(S, { seq: r.seq, model: Object.assign({ hull: { res: 110 } }, r.model), cur: [] });
+  S.dossier = { id: r.id, client: r.client, site: r.site, ref: r.ref };
+  useView(Math.min(r.vi || 0, S.views.length - 1));
+  $('#iClient').value = r.client || ''; $('#iSite').value = r.site || ''; $('#iRef').value = r.ref || '';
   $('#dossierName').textContent = r.ref || r.client || '';
   $('#empty').style.display = 'none'; $$('#seg3d button').forEach(x => x.classList.toggle('on', x.dataset.k === S.model.kind));
-  $('#nav [data-v="v-mesure"]').click(); fitView(); computePose(); updateChip(); renderList(); draw();
+  $('#nav [data-v="v-mesure"]').click(); fitView(); updateChip(); renderList(); renderViews(); draw();
 }
 
 
@@ -867,7 +1026,7 @@ const stamp = () => { const d = new Date(), z = n => String(n).padStart(2, '0');
 async function buildBackup() {
   const all = (await tx('readonly', st => st.getAll())) || [];
   if (!all.length) { toast(t('Aucun dossier à sauvegarder.')); return null; }
-  const dossiers = await Promise.all(all.map(async r => Object.assign({}, r, { img: r.img ? await blobToURL(r.img) : null })));
+  const dossiers = await Promise.all(all.map(async r => Object.assign({}, r, { img: r.img ? await blobToURL(r.img) : null, views: r.views ? await Promise.all(r.views.map(async v => Object.assign({}, v, { img: v.img ? await blobToURL(v.img) : null }))) : undefined })));
   const name = `MGH_Mesure_sauvegarde_${stamp()}.json`;
   return { name, n: all.length, file: new File([JSON.stringify({ app: 'MGH Mesure', format: 1, version: VERSION, date: new Date().toISOString(), dossiers })], name, { type: 'application/json' }) };
 }
@@ -877,7 +1036,7 @@ async function restoreBackup(blob) {
   const have = new Set(((await tx('readonly', st => st.getAllKeys())) || []).map(String));
   const rep = j.dossiers.filter(d => have.has(String(d.id))).length;
   dialog(t('Charger une sauvegarde'), `<div class="small">${t('Sauvegarde du {d} : {n} dossier(s).', { d: new Date(j.date).toLocaleString(LANG === 'en' ? 'en-GB' : 'fr-BE'), n: j.dossiers.length })}<br>${t('{n} nouveau(x), {r} remplacé(s) par la version de la sauvegarde.', { n: j.dossiers.length - rep, r: rep })}</div>`, () => {
-    (async () => { for (const d of j.dossiers) { const rec = Object.assign({}, d, { img: d.img ? await urlToBlob(d.img) : null }); await tx('readwrite', st => st.put(rec)); }
+    (async () => { for (const d of j.dossiers) { const rec = Object.assign({}, d, { img: d.img ? await urlToBlob(d.img) : null }); if (d.views) rec.views = await Promise.all(d.views.map(async v => Object.assign({}, v, { img: v.img ? await urlToBlob(v.img) : null }))); await tx('readwrite', st => st.put(rec)); }
       toast(t('{n} dossier(s) restauré(s).', { n: j.dossiers.length })); listDossiers(); })();
   });
 }
@@ -949,8 +1108,26 @@ function odUi() { const on = !!OD.cid(); $('#bOdUp').disabled = $('#bOdDown').di
 })();
 $('#cbAuto').checked = autoOn(); $('#cbAuto').onchange = e => { try { localStorage.setItem('mgh-auto', e.target.checked ? '1' : '0'); } catch { } };
 
+
+/* ---------- Guide d'utilisation ---------- */
+function openGuide(i) {
+  const g = GUIDE[LANG] || GUIDE.fr;
+  $('#gTitle').textContent = g.title;
+  $('#gToc').innerHTML = g.toc.map((x, k) => `<a href="#g${k}" data-k="${k}">${k + 1}. ${x}</a>`).join('');
+  $('#gBody').innerHTML = g.body.map((b, k) => `<h3 id="g${k}"><span>${k + 1}</span>${g.toc[k]}</h3>${b}`).join('') + `<p class="small" style="margin-top:18px">MGH Mesure v${VERSION}</p>`;
+  $('#gToc').querySelectorAll('a').forEach(a => a.onclick = e => { e.preventDefault(); $('#g' + a.dataset.k).scrollIntoView({ block: 'start' }); });
+  $('#guide').style.display = 'flex'; $('#gBody').scrollTop = 0;
+  if (i != null) setTimeout(() => $('#g' + i).scrollIntoView({ block: 'start' }), 30);
+  try { localStorage.setItem('mgh-guide-seen', '1'); } catch { }
+}
+$('#bHelp').onclick = () => openGuide(); $('#bHelp2').onclick = () => openGuide();
+$('#gClose').onclick = () => $('#guide').style.display = 'none';
+try { if (!localStorage.getItem('mgh-guide-seen')) setTimeout(() => openGuide(), 400); } catch { }
+
 /* ---------- Démarrage ---------- */
 function refreshAll() { renderList(); updateChip(); setTool(S.tool); listDossiers(); if ($('#v-plan').classList.contains('on')) renderPlan(); if ($('#v-3d').classList.contains('on')) build3D(); }
 applyLang(); resize(); listDossiers();
 if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => { }));
 if (location.hostname === 'localhost') window.__S = S; // tests
+if (location.hostname === 'localhost') window.__hull = hullData;
+if (location.hostname === 'localhost') { window.__toMM = toMM; }
