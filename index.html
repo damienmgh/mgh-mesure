@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#24346C">
+<title>MGH Mesure</title>
+<meta name="description" content="Relevé dimensionnel de pièces mécaniques par photo, plans 2D et modèle 3D. MGH Industrial Gears.">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+@font-face{font-family:Barlow;font-weight:400;src:url(https://cdn.jsdelivr.net/npm/@fontsource/barlow@5.3.1/files/barlow-latin-400-normal.woff2) format('woff2')}
+@font-face{font-family:Barlow;font-weight:600;src:url(https://cdn.jsdelivr.net/npm/@fontsource/barlow@5.3.1/files/barlow-latin-600-normal.woff2) format('woff2')}
+@font-face{font-family:Barlow;font-weight:700;src:url(https://cdn.jsdelivr.net/npm/@fontsource/barlow@5.3.1/files/barlow-latin-700-normal.woff2) format('woff2')}
+@font-face{font-family:'Barlow Condensed';font-weight:600;src:url(https://cdn.jsdelivr.net/npm/@fontsource/barlow-condensed@5.3.1/files/barlow-condensed-latin-600-normal.woff2) format('woff2')}
+:root{--blue:#24346C;--blue-d:#18234A;--grey:#98999B;--label:#8F9298;--text:#4A4C52;--muted:#6B6E74;--panel:#ECECEC;--line:#E4E5E7;--ok:#2E7D32;--warn:#C77700;--ko:#B71C1C}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:#fff;color:var(--text);font-family:Barlow,Arial,Helvetica,sans-serif;font-size:15px;overflow:hidden}
+button,input,select,textarea{font-family:inherit;font-size:15px;color:var(--text)}
+#app{display:flex;flex-direction:column;height:100%;padding-top:env(safe-area-inset-top)}
+header{border-top:5px solid var(--blue);display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid var(--line)}
+header .t{font-weight:700;color:var(--blue);font-size:17px}
+header .s{font-family:'Barlow Condensed',Arial,sans-serif;font-weight:600;letter-spacing:.2em;color:var(--label);font-size:11px;text-transform:uppercase}
+header .sp{flex:1}
+.pill{background:var(--blue);color:#fff;font-family:'Barlow Condensed',Arial,sans-serif;font-weight:600;padding:3px 7px;font-size:12px}
+.lbl{font-family:'Barlow Condensed',Arial,sans-serif;font-weight:600;letter-spacing:.2em;color:var(--label);font-size:11px;text-transform:uppercase;margin:14px 0 6px}
+main{flex:1;position:relative;overflow:hidden}
+section.view{position:absolute;inset:0;display:none;flex-direction:column}
+section.view.on{display:flex}
+nav{display:flex;border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;background:#fff;border:0;padding:10px 0 9px;font-weight:600;color:var(--muted);border-top:3px solid transparent}
+nav button.on{color:var(--blue);border-top-color:var(--blue)}
+.btn{background:var(--blue);color:#fff;border:0;padding:10px 14px;font-weight:600}
+.btn.sec{background:#fff;color:var(--blue);border:1px solid var(--blue)}
+.btn.small{padding:6px 10px;font-size:14px}
+.btn:disabled{opacity:.4}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.scroll{overflow:auto;padding:12px;flex:1}
+#stage{flex:1;position:relative;background:var(--panel);touch-action:none;overflow:hidden}
+#cv{position:absolute;inset:0;width:100%;height:100%}
+#loupe{position:absolute;left:8px;top:8px;width:130px;height:130px;border:2px solid var(--blue);border-radius:50%;display:none;background:#fff;pointer-events:none}
+#empty{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center}
+#chip{position:absolute;right:8px;top:8px;background:#fff;border:1px solid var(--line);padding:4px 8px;font-size:13px;font-weight:600;display:none}
+#hint{position:absolute;left:8px;right:8px;bottom:8px;background:rgba(255,255,255,.95);border-left:3px solid var(--blue);padding:6px 10px;font-size:13px;display:none}
+.tools{display:flex;gap:6px;padding:8px;overflow-x:auto;border-top:1px solid var(--line)}
+.tools button{flex:0 0 auto;background:#fff;border:1px solid var(--line);padding:8px 10px;font-weight:600;color:var(--text)}
+.tools button.on{background:var(--blue);border-color:var(--blue);color:#fff}
+#list{max-height:30%;overflow:auto;border-top:1px solid var(--line)}
+.m{display:flex;align-items:center;gap:8px;padding:7px 12px;border-bottom:1px solid var(--line);font-size:14px}
+.m .n{color:var(--blue);font-weight:700;min-width:34px}
+.m .v{flex:1}
+.m .v b{color:var(--blue)}
+.m button{background:none;border:0;color:var(--muted);font-size:18px;padding:0 4px}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th{background:var(--blue);color:#fff;text-align:left;padding:6px;font-weight:600}
+td{padding:6px;border-bottom:1px solid var(--line)}
+tr:nth-child(even) td{background:var(--panel)}
+label.f{display:block;font-size:13px;color:var(--muted);margin-top:8px}
+label.f input,label.f select{display:block;width:100%;padding:8px;border:1px solid var(--line);margin-top:3px;background:#fff}
+.warn{border-left:3px solid var(--warn);padding:6px 10px;background:#fff;font-size:13px;margin:8px 0}
+.seg{display:flex;border:1px solid var(--blue)}
+.seg button{flex:1;background:#fff;border:0;padding:8px;color:var(--blue);font-weight:600}
+.seg button.on{background:var(--blue);color:#fff}
+#plan2d,#plan3dwrap{flex:1;position:relative;background:#fff;overflow:hidden;touch-action:none}
+#plan2d svg{width:100%;height:100%}
+#three{position:absolute;inset:0}
+.bar{padding:8px;border-top:1px solid var(--line);display:flex;gap:6px;flex-wrap:wrap}
+dialog{border:1px solid var(--line);padding:16px;max-width:92vw;width:380px}
+dialog::backdrop{background:rgba(24,35,74,.35)}
+dialog h3{margin:0 0 8px;color:var(--blue)}
+.toast{position:fixed;left:50%;bottom:80px;transform:translateX(-50%);background:var(--blue-d);color:#fff;padding:8px 14px;font-size:14px;z-index:9;display:none}
+.small{font-size:12px;color:var(--muted)}
+</style>
+<script src="cv.js"></script>
+<script src="aruco.js"></script>
+<script src="geom.js"></script>
+</head>
+<body>
+<div id="app">
+<header>
+  <div><div class="t">MGH Mesure</div><div class="s">Industrial Gears · relevé photo</div></div>
+  <div class="sp"></div>
+  <span id="dossierName" class="small"></span>
+  <select id="lang" style="border:1px solid var(--line);padding:4px;background:#fff;font-weight:600;color:var(--blue)"><option value="fr">FR</option><option value="nl">NL</option><option value="en">EN</option></select>
+</header>
+<main>
+  <!-- MESURE -->
+  <section class="view on" id="v-mesure">
+    <div id="stage">
+      <canvas id="cv"></canvas>
+      <canvas id="loupe" width="260" height="260"></canvas>
+      <div id="chip"></div>
+      <div id="hint"></div>
+      <div id="empty">
+        <div style="color:var(--blue);font-weight:700;font-size:18px">Nouveau relevé</div>
+        <div class="small" style="max-width:320px">Posez la pièce sur la mire MGH imprimée, photographiez d'aplomb à 40 cm ou plus, mire entièrement visible.</div>
+        <div class="row" style="justify-content:center">
+          <button class="btn" id="bCam">Prendre une photo</button>
+          <button class="btn sec" id="bImp">Importer</button>
+        </div>
+        <button class="btn sec small" id="bMire">Télécharger la mire A4 (PDF)</button>
+      </div>
+      <input type="file" id="fCam" accept="image/*" capture="environment" hidden>
+      <input type="file" id="fImp" accept="image/*" hidden>
+    </div>
+    <div class="tools" id="tools">
+      <button data-t="nav" class="on">Déplacer</button>
+      <button data-t="dist">Distance</button>
+      <button data-t="diam">Diamètre</button>
+      <button data-t="angle">Angle</button>
+      <button data-t="gear">Engrenage</button>
+      <button data-t="profil">Profil arbre</button>
+      <button data-t="contour">Contour</button>
+      <button data-t="scale">Échelle manuelle</button>
+      <button id="bDone" style="display:none;background:var(--ok);color:#fff;border-color:var(--ok)">Terminer</button>
+      <button id="bUndo">Annuler pt</button>
+      <button id="bNew">Nouvelle photo</button>
+    </div>
+    <div id="list"></div>
+  </section>
+
+  <!-- PLAN 2D -->
+  <section class="view" id="v-plan">
+    <div style="padding:8px"><div class="seg" id="segPlan"><button data-m="photo" class="on">Relevé sur photo</button><button data-m="piece">Plan de la pièce</button></div></div>
+    <div id="plan2d"></div>
+    <div class="bar">
+      <label class="small"><input type="checkbox" id="cbOrtho" checked> Photo redressée</label>
+      <span style="flex:1"></span>
+      <button class="btn small" id="bSvg">SVG</button>
+      <button class="btn small" id="bDxf">DXF</button>
+      <button class="btn small sec" id="bPng">PNG</button>
+    </div>
+  </section>
+
+  <!-- 3D -->
+  <section class="view" id="v-3d">
+    <div style="padding:8px"><div class="seg" id="seg3d"><button data-k="rev" class="on">Révolution</button><button data-k="ext">Extrusion</button><button data-k="gear">Engrenage</button></div></div>
+    <div id="plan3dwrap"><div id="three"></div><div id="msg3d" class="small" style="position:absolute;left:12px;top:8px;right:12px"></div></div>
+    <div class="scroll" id="params3d" style="flex:0 0 auto;max-height:34%;border-top:1px solid var(--line)"></div>
+    <div class="bar">
+      <button class="btn small" id="bStl">STL</button>
+      <button class="btn small" id="bObj">OBJ</button>
+      <button class="btn small sec" id="bIso">Vue iso PNG</button>
+      <button class="btn small sec" id="bPlanPiece">Plan 2D</button>
+    </div>
+  </section>
+
+  <!-- DOSSIERS -->
+  <section class="view" id="v-dos">
+    <div class="scroll">
+      <div class="lbl">Dossier en cours</div>
+      <label class="f">Client<input id="iClient"></label>
+      <label class="f">Site / équipement<input id="iSite"></label>
+      <label class="f">Référence pièce<input id="iRef"></label>
+      <div class="row" style="margin-top:10px"><button class="btn" id="bSave">Enregistrer le dossier</button></div>
+      <div class="lbl">Correction d'impression</div>
+      <label class="f">Longueur mesurée de la ligne de contrôle 150 mm sur votre impression (mm)<input id="iCtrl" type="number" step="0.1" value="150"></label>
+      <div class="small">Vérifiez une fois au réglet après impression. La valeur corrige toutes les mesures.</div>
+      <div class="lbl">Dossiers enregistrés</div>
+      <div id="dosList" class="small">Aucun dossier.</div>
+      <div class="lbl">Mode opératoire</div>
+      <ol class="small" style="padding-left:18px;line-height:1.5">
+        <li>Imprimer la mire A4 à 100 % (taille réelle), contrôler la ligne 150 mm.</li>
+        <li>Poser la pièce sur la mire, ou plaquer la mire contre la face à mesurer.</li>
+        <li>Photographier d'aplomb, à 40 cm minimum, zoom x2 si possible, les 4 repères visibles.</li>
+        <li>Mesurer : un appui pose un point ; faire glisser un point l'ajuste avec la loupe.</li>
+        <li>Profil arbre : pour chaque section, toucher le bord haut puis le bord bas.</li>
+      </ol>
+      <div class="warn">Les cotes sont exactes dans le plan de la mire. Une arête située à une hauteur h au-dessus de la mire est surestimée d'environ h/D (D : distance de prise de vue). Renseignez h avec le bouton « h » de chaque mesure : l'appli corrige par la pose de la caméra. Le profil d'arbre est corrigé automatiquement (arbre posé sur la mire).</div>
+      <div class="small" style="margin-top:12px">MGH NV · Rittwegerlaan 2B, B-1830 Machelen · <span class="pill">24/7</span> +32 (0)2 753 00 40 · info@mgh.be</div>
+      <div class="small" id="ver" style="margin-top:6px"></div>
+    </div>
+  </section>
+</main>
+<nav id="nav">
+  <button data-v="v-mesure" class="on">Mesure</button>
+  <button data-v="v-plan">Plan 2D</button>
+  <button data-v="v-3d">3D</button>
+  <button data-v="v-dos">Dossier</button>
+</nav>
+</div>
+
+<dialog id="dlg"><h3 id="dlgT"></h3><div id="dlgB"></div><div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn sec small" id="dlgC">Annuler</button><button class="btn small" id="dlgOk">Valider</button></div></dialog>
+<div class="toast" id="toast"></div>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
