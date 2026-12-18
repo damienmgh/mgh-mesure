@@ -1,5 +1,5 @@
-const CACHE='mgh-mesure-v1.0.1';
-const LOCAL=['./','index.html','manifest.webmanifest','app.js','i18n.js','geom.js','cv.js','aruco.js','icon-192.png','icon-512.png','icon-maskable-512.png','MGH_Mire_mesure_A4.pdf'];
+const CACHE='mgh-mesure-v1.1.0';
+const LOCAL=['./','index.html','manifest.webmanifest','app.js','i18n.js','geom.js','auto.js','cv.js','aruco.js','icon-192.png','icon-512.png','icon-maskable-512.png','MGH_Mire_mesure_A4.pdf','MGH_Mire_latte.pdf'];
 const CDN=['https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js','https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/controls/OrbitControls.js','https://cdn.jsdelivr.net/npm/@fontsource/barlow@5.3.1/files/barlow-latin-400-normal.woff2','https://cdn.jsdelivr.net/npm/@fontsource/barlow@5.3.1/files/barlow-latin-600-normal.woff2','https://cdn.jsdelivr.net/npm/@fontsource/barlow@5.3.1/files/barlow-latin-700-normal.woff2','https://cdn.jsdelivr.net/npm/@fontsource/barlow-condensed@5.3.1/files/barlow-condensed-latin-600-normal.woff2'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE).then(c=>c.addAll(LOCAL).then(()=>Promise.all(CDN.map(u=>fetch(u,{mode:'cors'}).then(r=>r.ok&&c.put(u,r)).catch(()=>{})))) ).then(()=>self.skipWaiting()));});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!==CACHE).map(x=>caches.delete(x)))).then(()=>self.clients.claim()));});

@@ -2,8 +2,9 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { I18N } from './i18n.js';
+import { segment, classify } from './auto.js';
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const G = window.G, AR = window.AR;
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 
@@ -27,7 +28,12 @@ function applyLang() {
 const fmt = (v, d = 1) => (v == null || !isFinite(v)) ? '?' : v.toLocaleString(LANG === 'en' ? 'en-GB' : LANG === 'nl' ? 'nl-BE' : 'fr-BE', { minimumFractionDigits: d, maximumFractionDigits: d });
 
 /* ---------- Mire ---------- */
-const MIRE = { POS: { 0: [12, 12], 1: [166, 12], 2: [166, 253], 3: [12, 253] }, MS: 32, CTRL: 150 };
+const MIRES = {
+  a4: { name: 'Mire A4', POS: { 0: [12, 12], 1: [166, 12], 2: [166, 253], 3: [12, 253] }, MS: 32, rect: [0, 0, 210, 297], zone: [14, 47, 196, 236], pdf: 'MGH_Mire_mesure_A4.pdf' },
+  latte: { name: 'Latte', POS: { 10: [0, 3], 11: [48, 3], 12: [96, 3], 13: [144, 3], 14: [192, 3], 15: [240, 3] }, MS: 30, rect: [-6, 0, 276, 44], zone: [-40, -170, 316, 214], pdf: 'MGH_Mire_latte.pdf' }
+};
+const CTRL = 150;
+const mireOf = () => MIRES[S.mire] || MIRES.a4;
 
 /* ---------- État ---------- */
 const S = {
@@ -37,7 +43,7 @@ const S = {
   model: { kind: 'rev', src: {}, rev: { sections: [], bore: 0 }, ext: { t: 10, holes: true }, gear: { z: 20, m: 2, b: 20, bore: 0, alpha: 20 } },
   orthoDirty: true, ortho: null
 };
-const kCorr = () => { const v = parseFloat($('#iCtrl').value); return v > 50 ? v / MIRE.CTRL : 1; };
+const kCorr = () => { const v = parseFloat($('#iCtrl').value); return v > 50 ? v / CTRL : 1; };
 const toMM0 = p => { const q = G.apply(S.Hm, p); const k = S.manual ? 1 : kCorr(); return [q[0] * k, q[1] * k]; };
 // Pose caméra (K[r1 r2 t]) à partir de l'homographie plan mire -> image et d'une focale en px
 function computePose() {
@@ -105,7 +111,7 @@ $('#ver').textContent = 'MGH Mesure v' + VERSION;
 $('#bCam').onclick = () => $('#fCam').click();
 $('#bImp').onclick = () => $('#fImp').click();
 $('#bNew').onclick = () => $('#fCam').click();
-$('#bMire').onclick = () => { const a = document.createElement('a'); a.href = 'MGH_Mire_mesure_A4.pdf'; a.download = 'MGH_Mire_mesure_A4.pdf'; a.click(); };
+[['#bMire', 'latte'], ['#bMireA4', 'a4'], ['#bMire2', 'latte'], ['#bMireA42', 'a4']].forEach(([id, k]) => $(id).onclick = () => { const a = document.createElement('a'); a.href = MIRES[k].pdf; a.download = MIRES[k].pdf; a.click(); });
 ['#fCam', '#fImp'].forEach(s => $(s).onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) loadFile(f); });
 
 async function fileToCanvas(blob, max = 3200) {
@@ -139,7 +145,7 @@ async function loadFile(f, keep) {
   S.orthoDirty = true;
   $('#empty').style.display = 'none';
   fitView();
-  setTimeout(() => { detect(); draw(); renderList(); }, 30);
+  setTimeout(() => { detect(); draw(); renderList(); if (!keep && autoOn() && S.Hm && !S.manual) setTimeout(() => autoAnalyse(), 50); }, 30);
 }
 
 /* ---------- Détection ArUco et homographie ---------- */
@@ -150,17 +156,21 @@ function detect() {
   let ms = [];
   try { ms = new AR.Detector({ dictionaryName: 'ARUCO_MIP_36h12', maxHammingDistance: 4 }).detect(x.getImageData(0, 0, c.width, c.height)); } catch (e) { console.error(e); }
   const best = {};
-  for (const m of ms) if (m.id in MIRE.POS && (!best[m.id] || m.hammingDistance < best[m.id].hammingDistance)) best[m.id] = m;
+  const allIds = Object.assign({}, MIRES.a4.POS, MIRES.latte.POS);
+  for (const m of ms) if (m.id in allIds && (!best[m.id] || m.hammingDistance < best[m.id].hammingDistance)) best[m.id] = m;
+  const cnt = k => Object.values(best).filter(m => m.id in MIRES[k].POS).length;
+  S.mire = cnt('latte') > cnt('a4') ? 'latte' : 'a4';
+  for (const id in best) if (!(id in mireOf().POS)) delete best[id];
   S.markers = Object.values(best).map(m => ({ id: m.id, c: m.corners.map(p => [p.x / sc, p.y / sc]) }));
   S.manual = false;
   if (!S.markers.length) { S.Hm = null; S.quality = null; updateChip(); toast(t('Mire non détectée : utilisez « Échelle manuelle » ou reprenez la photo.'), 5000); return; }
   const src = [], dst = [];
-  for (const m of S.markers) { const [x0, y0] = MIRE.POS[m.id], s = MIRE.MS; [[x0, y0], [x0 + s, y0], [x0 + s, y0 + s], [x0, y0 + s]].forEach((p, i) => { src.push(m.c[i]); dst.push(p); }); }
+  for (const m of S.markers) { const [x0, y0] = mireOf().POS[m.id], s = mireOf().MS; [[x0, y0], [x0 + s, y0], [x0 + s, y0 + s], [x0, y0 + s]].forEach((p, i) => { src.push(m.c[i]); dst.push(p); }); }
   S.Hm = G.homography(src, dst); S.Hi = G.inv3(S.Hm);
   let e = 0; src.forEach((p, i) => e += G.dist(G.apply(S.Hm, p), dst[i]) ** 2);
   S.quality = { n: S.markers.length, rms: Math.sqrt(e / src.length) };
   computePose(); updateChip();
-  if (S.markers.length < 4) toast(t('{n}/4 repères détectés : précision réduite hors de la zone couverte.', { n: S.markers.length }), 4500);
+  if (S.markers.length < Object.keys(mireOf().POS).length) toast(t('{n}/{N} repères détectés : précision réduite hors de la zone couverte.', { n: S.markers.length, N: Object.keys(mireOf().POS).length }), 4500);
 }
 function updateChip() {
   const c = $('#chip');
@@ -168,8 +178,8 @@ function updateChip() {
   c.style.display = 'block';
   if (S.manual) { c.textContent = t('Échelle manuelle'); c.style.color = 'var(--warn)'; return; }
   if (!S.quality) { c.textContent = t('Mire non détectée'); c.style.color = 'var(--ko)'; return; }
-  const q = S.quality, ok = q.n === 4 && q.rms < 0.5;
-  c.textContent = t('Mire {n}/4 · écart {r} mm', { n: q.n, r: fmt(q.rms, 2) }) + (S.pose ? ' · ' + t('prise de vue') + ' ' + fmt(S.pose.dist / 10, 0) + ' cm' : '');
+  const q = S.quality, ok = q.n === Object.keys(mireOf().POS).length && q.rms < 0.5;
+  c.textContent = t(mireOf().name) + ' ' + t('{n}/{N} · écart {r} mm', { n: q.n, N: Object.keys(mireOf().POS).length, r: fmt(q.rms, 2) }) + (S.pose ? ' · ' + t('prise de vue') + ' ' + fmt(S.pose.dist / 10, 0) + ' cm' : '');
   c.style.color = ok ? 'var(--ok)' : 'var(--warn)';
 }
 
@@ -185,6 +195,7 @@ const TOOLS = {
 };
 const PREFIX = { dist: 'L', diam: 'Ø', angle: 'A', gear: 'Z', profil: 'P', contour: 'C' };
 $$('#tools button[data-t]').forEach(b => b.onclick = () => setTool(b.dataset.t));
+$('#bAuto').onclick = () => autoAnalyse();
 function setTool(tl) {
   S.tool = tl; S.cur = [];
   $$('#tools button[data-t]').forEach(b => b.classList.toggle('on', b.dataset.t === tl));
@@ -341,7 +352,7 @@ function drawMeas(m, c) {
   if ((m.type === 'diam' || m.type === 'gear') && c.c) {
     const hh = hOf(m); polyMM(circlePts(c.c, (c.r || c.da / 2)), true, hh);
     if (m.type === 'gear' && c.d) { ctx.setLineDash([8, 3, 2, 3]); ctx.strokeStyle = GREY; polyMM(circlePts(c.c, c.d / 2), true, hh); ctx.setLineDash([]); }
-    label(toImg(c.c, hh), nm + ' ' + (m.type === 'diam' ? c.txt : 'da ' + fmt(c.da) + (c.mStd ? ' · m ' + fmt(c.mStd, c.mStd % 1 ? 3 : 0) : '')));
+    label(toImg(m.type === 'diam' ? [c.c[0], c.c[1] - c.r] : c.c, hh), nm + ' ' + (m.type === 'diam' ? c.txt : 'da ' + fmt(c.da) + (c.mStd ? ' · m ' + fmt(c.mStd, c.mStd % 1 ? 3 : 0) : '')));
   }
   if (m.type === 'angle') { ctx.beginPath(); ctx.moveTo(...sc(P[0])); ctx.lineTo(...sc(P[1])); ctx.lineTo(...sc(P[2])); ctx.stroke(); label(P[1], nm + ' ' + c.txt); }
   if (m.type === 'profil') {
@@ -350,7 +361,8 @@ function drawMeas(m, c) {
     label(P[0], nm);
   }
   if (m.type === 'contour') { polyMM(c.poly, true, hOf(m)); label(P[0], nm); }
-  P.forEach(p => dot(p));
+  if (P.length > 8 && (m.type === 'diam' || m.type === 'gear')) P.forEach(p => { const q = sc(p); ctx.beginPath(); ctx.arc(q[0], q[1], 2.2, 0, 7); ctx.fillStyle = BLUE; ctx.fill(); });
+  else P.forEach(p => dot(p));
 }
 
 /* ---------- Interaction tactile ---------- */
@@ -401,10 +413,67 @@ function loupe(q) {
   lc.restore();
 }
 
+
+/* ---------- Analyse automatique ---------- */
+const autoOn = () => { try { return localStorage.getItem('mgh-auto') !== '0'; } catch { return true; } };
+function autoAnalyse() {
+  if (!S.img) return;
+  if (!S.Hm || S.manual) return toast(t('Analyse automatique : la mire doit être détectée sur la photo.'), 3500);
+  toast(t('Analyse de la pièce…'), 3000);
+  setTimeout(() => {
+    const M = mireOf(), [zx0, zy0, zx1, zy1] = M.zone, r = Math.min(3, 1300 / Math.max(zx1 - zx0, zy1 - zy0));
+    const W = Math.round((zx1 - zx0) * r), H = Math.round((zy1 - zy0) * r);
+    if (!S.imgData) S.imgData = S.img.getContext('2d').getImageData(0, 0, S.W, S.H);
+    const src = S.imgData.data, SW = S.W, SH = S.H, Hi = S.Hi, gray = new Uint8Array(W * H), valid = new Uint8Array(W * H);
+    const ex = S.mire === 'latte' ? [M.rect[0] - 3, M.rect[1] - 3, M.rect[2] + 3, M.rect[3] + 3] : null, mg = 4;
+    for (let v = 0; v < H; v++) for (let u = 0; u < W; u++) {
+      const X = zx0 + u / r, Y = zy0 + v / r; if (ex && X > ex[0] && X < ex[2] && Y > ex[1] && Y < ex[3]) continue;
+      const w = Hi[2][0] * X + Hi[2][1] * Y + Hi[2][2], x = (Hi[0][0] * X + Hi[0][1] * Y + Hi[0][2]) / w, y = (Hi[1][0] * X + Hi[1][1] * Y + Hi[1][2]) / w;
+      if (!(w > 0) || x < mg || y < mg || x >= SW - mg || y >= SH - mg) continue;
+      const xi = x | 0, yi = y | 0, fx = x - xi, fy = y - yi, i0 = (yi * SW + xi) * 4, i1 = i0 + SW * 4, j = v * W + u;
+      const g = i => 0.299 * src[i] + 0.587 * src[i + 1] + 0.114 * src[i + 2];
+      gray[j] = (g(i0) * (1 - fx) + g(i0 + 4) * fx) * (1 - fy) + (g(i1) * (1 - fx) + g(i1 + 4) * fx) * fy; valid[j] = 1;
+    }
+    const seg = segment(gray, valid, W, H, r);
+    if (!seg) return toast(t('Aucune pièce détectée : contraste insuffisant ou pièce trop petite.'), 4000);
+    const k = kCorr(), ph = p => [(zx0 + p[0] / r) * k, (zy0 + p[1] / r) * k];
+    seg.outer = seg.outer.map(ph); seg.holes = seg.holes.map(h => h.map(ph));
+    const res = classify(seg); S.lastAuto = res; proposeAuto(res);
+  }, 30);
+}
+function candText(c) {
+  const d = c.detail; if (c.kind === 'gear') return `z ${d.z} · da ${fmt(d.da)} mm`;
+  if (c.kind === 'diam') return `Ø ${fmt(d.D)} mm`; if (c.kind === 'profil') return t('{n} sections · L {L} mm', { n: d.n, L: fmt(d.L) });
+  return t('{n} sommets', { n: d.n });
+}
+function proposeAuto(res) {
+  const C = res.candidates, holes = C[C.length - 1].meas.length - 1;
+  const html = `<div class="small" style="margin-bottom:6px">${t('Type de mesure proposé selon la forme détectée :')}</div>` +
+    C.map((c, i) => `<label style="display:flex;gap:8px;align-items:center;padding:7px 0;border-bottom:1px solid var(--line)"><input type="radio" name="ac" value="${i}" ${i ? '' : 'checked'}><span><b style="color:var(--blue)">${t(c.label)}</b><br><span class="small">${candText(c)}</span></span></label>`).join('') +
+    (holes ? `<div class="small" style="margin-top:6px">${t('{n} alésage(s) détecté(s), mesurés en diamètre.', { n: holes })}</div>` : '') +
+    (res.touches ? `<div class="warn">${t('La pièce touche le bord de la zone analysée : contour possiblement incomplet.')}</div>` : '') +
+    `<div class="small" style="margin-top:6px">${t('Les points restent ajustables à la loupe après validation.')}</div>`;
+  dialog(t('Analyse automatique'), html, d => applyAuto(C[+d.querySelector('input[name=ac]:checked').value]));
+}
+function applyAuto(c) {
+  S.meas = S.meas.filter(m => !(m.extra && m.extra.auto));
+  const created = [];
+  for (const q of c.meas) {
+    const m = { id: ++S.seq, type: q.type, pts: q.mm.map(p => toImg(p, 0)), extra: Object.assign({ auto: true }, q.extra || {}) };
+    S.meas.push(m); created.push(m);
+  }
+  const main = created[0];
+  if (main.type === 'gear') { after(main); S.model.kind = 'gear'; toast(t('Roue posée à plat : renseignez h = largeur b avec le bouton « h » pour corriger la hauteur.'), 5000); }
+  else if (main.type === 'profil') { after(main); S.model.kind = 'rev'; }
+  else if (main.type === 'contour') { S.model.src.ext = main.id; S.model.kind = 'ext'; }
+  $$('#seg3d button').forEach(x => x.classList.toggle('on', x.dataset.k === S.model.kind));
+  setTool('nav'); renderList(); draw();
+}
+
 /* ---------- Orthophoto (photo redressée dans le plan de la mire) ---------- */
 function measBBoxMM() {
   const k = S.manual ? 1 : kCorr();
-  let pts = S.manual ? [] : [[0, 0], [210 * k, 0], [210 * k, 297 * k], [0, 297 * k]];
+  const rc = mireOf().rect; let pts = S.manual ? [] : [[rc[0] * k, rc[1] * k], [rc[2] * k, rc[3] * k]];
   S.meas.forEach(m => { const c = calc(m); m.pts.forEach(p => pts.push(toMM(p, m.type === 'profil' ? (c.hAx || 0) : hOf(m)))); if (c.c) { const r = c.r || c.da / 2; pts.push([c.c[0] - r, c.c[1] - r], [c.c[0] + r, c.c[1] + r]); } });
   if (!pts.length) pts = [[0, 0], [100, 100]];
   const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]), pad = 15;
@@ -517,7 +586,7 @@ function drawingPhoto() {
     if (m.type === 'profil' && c.sections) { for (let i = 0; i + 1 < P.length; i += 2) D.dim(P[i], P[i + 1], 0, 'Ø' + fmt(G.dist(P[i], P[i + 1])), h * 0.8); D.text(P[0], nm, h); }
     if (m.type === 'contour') { D.poly(P, true, { l: 'CONTOUR', w: 0.5 }); D.text(P[0], nm, h); }
   }
-  if (!S.manual) { const k = kCorr(); [0, 1, 2, 3].forEach(id => { const [x, y] = MIRE.POS[id], s = MIRE.MS; D.poly([[x, y], [x + s, y], [x + s, y + s], [x, y + s]].map(p => [p[0] * k, p[1] * k]), true, { l: 'AXES', w: 0.15 }); }); }
+  if (!S.manual) { const k = kCorr(); Object.keys(mireOf().POS).forEach(id => { const [x, y] = mireOf().POS[id], s = mireOf().MS; D.poly([[x, y], [x + s, y], [x + s, y + s], [x, y + s]].map(p => [p[0] * k, p[1] * k]), true, { l: 'AXES', w: 0.15 }); }); }
   return D;
 }
 
@@ -770,7 +839,7 @@ $('#bSave').onclick = async () => {
   if (!S.img) return toast(t('Aucune photo : prenez une photo dans l\'onglet Mesure.'));
   const blob = await new Promise(r => S.img.toBlob(r, 'image/jpeg', 0.9));
   S.dossier.id = S.dossier.id || Date.now();
-  const rec = { id: S.dossier.id, date: new Date().toISOString(), ...S.dossier, ctrl: $('#iCtrl').value, fExif: S.fExif, img: blob, Hm: S.Hm, manual: S.manual, markers: S.markers, quality: S.quality, meas: S.meas, seq: S.seq, model: S.model };
+  const rec = { id: S.dossier.id, date: new Date().toISOString(), ...S.dossier, ctrl: $('#iCtrl').value, fExif: S.fExif, mire: S.mire, img: blob, Hm: S.Hm, manual: S.manual, markers: S.markers, quality: S.quality, meas: S.meas, seq: S.seq, model: S.model };
   await tx('readwrite', st => st.put(rec)); toast(t('Dossier enregistré.')); listDossiers();
 };
 async function listDossiers() {
@@ -783,14 +852,105 @@ async function listDossiers() {
 async function openDossier(r) {
   S.img = await fileToCanvas(r.img); S.W = S.img.width; S.H = S.img.height; S.imgData = null;
   Object.assign(S, { Hm: r.Hm, Hi: r.Hm ? G.inv3(r.Hm) : null, manual: r.manual, markers: r.markers || [], quality: r.quality, meas: r.meas, seq: r.seq, model: r.model, cur: [], orthoDirty: true });
-  S.dossier = { id: r.id, client: r.client, site: r.site, ref: r.ref }; S.fExif = r.fExif || null;
+  S.dossier = { id: r.id, client: r.client, site: r.site, ref: r.ref }; S.fExif = r.fExif || null; S.mire = r.mire || 'a4';
   $('#iClient').value = r.client || ''; $('#iSite').value = r.site || ''; $('#iRef').value = r.ref || ''; $('#iCtrl').value = r.ctrl || 150;
   $('#dossierName').textContent = r.ref || r.client || '';
   $('#empty').style.display = 'none'; $$('#seg3d button').forEach(x => x.classList.toggle('on', x.dataset.k === S.model.kind));
   $('#nav [data-v="v-mesure"]').click(); fitView(); computePose(); updateChip(); renderList(); draw();
 }
 
+
+/* ---------- Sauvegardes (locale, partage OneDrive, OneDrive direct) ---------- */
+const blobToURL = b => new Promise(r => { const f = new FileReader(); f.onload = () => r(f.result); f.readAsDataURL(b); });
+const urlToBlob = u => fetch(u).then(r => r.blob());
+const stamp = () => { const d = new Date(), z = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}_${z(d.getHours())}${z(d.getMinutes())}`; };
+async function buildBackup() {
+  const all = (await tx('readonly', st => st.getAll())) || [];
+  if (!all.length) { toast(t('Aucun dossier à sauvegarder.')); return null; }
+  const dossiers = await Promise.all(all.map(async r => Object.assign({}, r, { img: r.img ? await blobToURL(r.img) : null })));
+  const name = `MGH_Mesure_sauvegarde_${stamp()}.json`;
+  return { name, n: all.length, file: new File([JSON.stringify({ app: 'MGH Mesure', format: 1, version: VERSION, date: new Date().toISOString(), dossiers })], name, { type: 'application/json' }) };
+}
+async function restoreBackup(blob) {
+  let j; try { j = JSON.parse(await blob.text()); } catch { return toast(t('Fichier de sauvegarde illisible.')); }
+  if (!j || j.app !== 'MGH Mesure' || !Array.isArray(j.dossiers)) return toast(t('Ce fichier n\'est pas une sauvegarde MGH Mesure.'), 3500);
+  const have = new Set(((await tx('readonly', st => st.getAllKeys())) || []).map(String));
+  const rep = j.dossiers.filter(d => have.has(String(d.id))).length;
+  dialog(t('Charger une sauvegarde'), `<div class="small">${t('Sauvegarde du {d} : {n} dossier(s).', { d: new Date(j.date).toLocaleString(LANG === 'en' ? 'en-GB' : 'fr-BE'), n: j.dossiers.length })}<br>${t('{n} nouveau(x), {r} remplacé(s) par la version de la sauvegarde.', { n: j.dossiers.length - rep, r: rep })}</div>`, () => {
+    (async () => { for (const d of j.dossiers) { const rec = Object.assign({}, d, { img: d.img ? await urlToBlob(d.img) : null }); await tx('readwrite', st => st.put(rec)); }
+      toast(t('{n} dossier(s) restauré(s).', { n: j.dossiers.length })); listDossiers(); })();
+  });
+}
+$('#bBkLocal').onclick = async () => { const b = await buildBackup(); if (b) { download(b.name, b.file); toast(t('{n} dossier(s) sauvegardé(s) dans Téléchargements.', { n: b.n }), 3500); } };
+$('#bBkShare').onclick = async () => {
+  const b = await buildBackup(); if (!b) return;
+  if (navigator.canShare && navigator.canShare({ files: [b.file] })) { try { await navigator.share({ files: [b.file], title: b.name }); } catch (e) { if (e.name !== 'AbortError') download(b.name, b.file); } }
+  else { download(b.name, b.file); toast(t('Partage indisponible : fichier enregistré dans Téléchargements.'), 3500); }
+};
+$('#bBkLoad').onclick = () => $('#fBk').click();
+$('#fBk').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) restoreBackup(f); };
+
+// OneDrive direct (Microsoft Graph, OAuth 2.0 PKCE, sans bibliothèque)
+const OD = { cid: () => { try { return (localStorage.getItem('mgh-od-cid') || '').trim(); } catch { return ''; } }, redirect: location.origin + location.pathname, folder: 'MGH Mesure', auth: 'https://login.microsoftonline.com/common/oauth2/v2.0/', scope: 'Files.ReadWrite offline_access User.Read' };
+const b64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const tok = { get: () => { try { return JSON.parse(localStorage.getItem('mgh-od-tok') || 'null'); } catch { return null; } }, set: v => { try { v ? localStorage.setItem('mgh-od-tok', JSON.stringify(v)) : localStorage.removeItem('mgh-od-tok'); } catch { } } };
+async function odLogin(after) {
+  if (!OD.cid()) return toast(t('Renseignez d\'abord l\'ID d\'application Azure.'), 3500);
+  const ver = b64u(crypto.getRandomValues(new Uint8Array(48))), ch = b64u(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ver))), state = b64u(crypto.getRandomValues(new Uint8Array(12)));
+  sessionStorage.setItem('mgh-od-pkce', JSON.stringify({ ver, state, after }));
+  location.href = OD.auth + 'authorize?' + new URLSearchParams({ client_id: OD.cid(), response_type: 'code', redirect_uri: OD.redirect, response_mode: 'query', scope: OD.scope, code_challenge: ch, code_challenge_method: 'S256', state, prompt: 'select_account' });
+}
+async function odTokenReq(params) {
+  const r = await fetch(OD.auth + 'token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(Object.assign({ client_id: OD.cid(), scope: OD.scope }, params)) });
+  const j = await r.json(); if (!r.ok) throw new Error(j.error_description || j.error || r.status);
+  tok.set({ at: j.access_token, rt: j.refresh_token, exp: Date.now() + (j.expires_in - 60) * 1000 }); return j.access_token;
+}
+async function odToken() {
+  const v = tok.get(); if (v && v.exp > Date.now()) return v.at;
+  if (v && v.rt) { try { return await odTokenReq({ grant_type: 'refresh_token', refresh_token: v.rt }); } catch { tok.set(null); } }
+  return null;
+}
+async function odFetch(path, opt = {}) {
+  const at = await odToken(); if (!at) throw Object.assign(new Error('login'), { login: true });
+  const r = await fetch('https://graph.microsoft.com/v1.0' + path, Object.assign({}, opt, { headers: Object.assign({ Authorization: 'Bearer ' + at }, opt.headers || {}) }));
+  if (r.status === 401) { tok.set(null); throw Object.assign(new Error('login'), { login: true }); }
+  if (!r.ok) throw new Error('Graph ' + r.status); return r;
+}
+const odPath = n => `/me/drive/root:/${encodeURIComponent(OD.folder)}/${encodeURIComponent(n)}`;
+async function odBackup() {
+  try { if (!(await odToken())) return odLogin('backup'); const b = await buildBackup(); if (!b) return; toast(t('Envoi vers OneDrive…'), 4000);
+    await odFetch(odPath(b.name) + ':/content', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: b.file });
+    toast(t('{n} dossier(s) sauvegardé(s) sur OneDrive, dossier « MGH Mesure ».', { n: b.n }), 4000);
+  } catch (e) { if (e.login) odLogin('backup'); else toast(t('Échec OneDrive : {e}', { e: e.message }), 5000); }
+}
+async function odRestore() {
+  try { if (!(await odToken())) return odLogin('restore');
+    const j = await (await odFetch(`/me/drive/root:/${encodeURIComponent(OD.folder)}:/children?$select=id,name,size,lastModifiedDateTime&$top=200`)).json();
+    const files = (j.value || []).filter(f => /\.json$/i.test(f.name)).sort((a, b) => b.lastModifiedDateTime.localeCompare(a.lastModifiedDateTime));
+    if (!files.length) return toast(t('Aucune sauvegarde dans OneDrive / MGH Mesure.'), 3500);
+    dialog(t('Restaurer depuis OneDrive'), files.slice(0, 30).map((f, i) => `<label style="display:flex;gap:8px;padding:6px 0;border-bottom:1px solid var(--line)"><input type="radio" name="odf" value="${i}" ${i ? '' : 'checked'}><span class="small">${esc(f.name)}<br>${new Date(f.lastModifiedDateTime).toLocaleString(LANG === 'en' ? 'en-GB' : 'fr-BE')} · ${fmt(f.size / 1048576, 1)} Mo</span></label>`).join(''), d => {
+      const f = files[+d.querySelector('input[name=odf]:checked').value];
+      setTimeout(async () => { try { toast(t('Téléchargement…'), 4000); restoreBackup(await (await odFetch(`/me/drive/items/${f.id}/content`)).blob()); } catch (e) { toast(t('Échec OneDrive : {e}', { e: e.message }), 5000); } }, 50);
+    });
+  } catch (e) { if (e.login) odLogin('restore'); else toast(t('Échec OneDrive : {e}', { e: e.message }), 5000); }
+}
+$('#iOdCid').value = OD.cid(); $('#iOdCid').onchange = e => { try { localStorage.setItem('mgh-od-cid', e.target.value.trim()); } catch { } tok.set(null); odUi(); };
+$('#bOdUp').onclick = odBackup; $('#bOdDown').onclick = odRestore; $('#bOdOut').onclick = () => { tok.set(null); odUi(); toast(t('Déconnecté de OneDrive.')); };
+$('#odRedirect').textContent = OD.redirect;
+function odUi() { const on = !!OD.cid(); $('#bOdUp').disabled = $('#bOdDown').disabled = !on; $('#bOdOut').style.display = tok.get() ? 'inline-block' : 'none'; }
+(async () => { // retour d'authentification Microsoft
+  const q = new URLSearchParams(location.search), pk = JSON.parse(sessionStorage.getItem('mgh-od-pkce') || 'null');
+  if (!pk || (!q.get('code') && !q.get('error'))) return odUi();
+  history.replaceState(null, '', OD.redirect); sessionStorage.removeItem('mgh-od-pkce');
+  if (q.get('error') || q.get('state') !== pk.state) return toast(t('Connexion OneDrive refusée ou annulée.'), 4000);
+  try { await odTokenReq({ grant_type: 'authorization_code', code: q.get('code'), redirect_uri: OD.redirect, code_verifier: pk.ver }); odUi();
+    $('#nav [data-v="v-dos"]').click(); if (pk.after === 'backup') odBackup(); if (pk.after === 'restore') odRestore();
+  } catch (e) { toast(t('Échec OneDrive : {e}', { e: e.message }), 5000); }
+})();
+$('#cbAuto').checked = autoOn(); $('#cbAuto').onchange = e => { try { localStorage.setItem('mgh-auto', e.target.checked ? '1' : '0'); } catch { } };
+
 /* ---------- Démarrage ---------- */
 function refreshAll() { renderList(); updateChip(); setTool(S.tool); listDossiers(); if ($('#v-plan').classList.contains('on')) renderPlan(); if ($('#v-3d').classList.contains('on')) build3D(); }
 applyLang(); resize(); listDossiers();
 if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => { }));
+if (location.hostname === 'localhost') window.__S = S; // tests
